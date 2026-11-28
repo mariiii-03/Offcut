@@ -43,6 +43,21 @@ export function hitTest(
   return null;
 }
 
+/**
+ * IDs of placed pieces with no visible opaque pixel (sampled on a grid in
+ * artboard space). Layering is allowed; this only drives a warning.
+ */
+export function findObscured(project: Project, masks: Map<string, AlphaMask>, stride = 3): string[] {
+  const visible = new Set<string>();
+  for (let y = stride / 2; y < project.canvasHeight; y += stride) {
+    for (let x = stride / 2; x < project.canvasWidth; x += stride) {
+      const id = hitTest(project, masks, x, y);
+      if (id) visible.add(id);
+    }
+  }
+  return project.placements.map((p) => p.pieceId).filter((id) => !visible.has(id));
+}
+
 export function loadPieceImages(pieces: Piece[]): Promise<PieceImages> {
   return Promise.all(
     pieces.map(

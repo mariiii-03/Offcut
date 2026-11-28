@@ -15,7 +15,10 @@ import {
   type Project,
   type Result,
 } from '../core/layout';
+import { commitChange } from '../core/layout';
+import { downloadBlob, exportArtworkPng, exportGuidePng } from '../core/export';
 import { hitTest, loadPieceImages, renderProject, type AlphaMask, type PieceImages } from '../core/render';
+import { ComposePanel } from './ComposePanel';
 
 const checker: React.CSSProperties = {
   backgroundImage: 'conic-gradient(#ccc 25%, #fff 0 50%, #ccc 0 75%, #fff 0)',
@@ -38,7 +41,30 @@ export function Editor({ initial, masks }: { initial: Project; masks: Map<string
   const [images, setImages] = useState<PieceImages | null>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const drag = useRef<Drag | null>(null);
+  const [composing, setComposing] = useState(false);
+  const [exportMsg, setExportMsg] = useState<string | null>(null);
   const project = history.present;
+
+  async function runExport(kind: 'artwork' | 'guide') {
+    if (!images) return;
+    try {
+      const blob = kind === 'artwork' ? await exportArtworkPng(project, images) : await exportGuidePng(project, images);
+      downloadBlob(blob, kind === 'artwork' ? 'offcut-artwork.png' : 'offcut-assembly-guide.png');
+      setExportMsg(`Exported ${kind === 'artwork' ? 'artwork' : 'assembly guide'} (${Math.round(blob.size / 1024)} KB).`);
+      setError(null);
+    } catch (e) {
+      setExportMsg(null);
+      setError(`Export failed: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  }
+
+  function acceptProposal(next: Project): string | null {
+    const r = commitChange(history.present, next);
+    if (!r.ok) return r.error;
+    setHistory((h) => pushHistory(h, r.project));
+    setSelectedId(null);
+    return null;
+  }
 
   useEffect(() => {
     let live = true;
@@ -62,6 +88,10 @@ export function Editor({ initial, masks }: { initial: Project; masks: Map<string
 
   const apply = useCallback(
     (fn: (p: Project) => Result) => {
+      if (composing) {
+        setError('Editing is paused while a composition is in progress.');
+        return;
+      }
       const r = fn(history.present);
       if (!r.ok) {
         setError(r.error);
@@ -70,7 +100,7 @@ export function Editor({ initial, masks }: { initial: Project; masks: Map<string
       setError(null);
       setHistory((h) => pushHistory(h, r.project));
     },
-    [history.present],
+    [history.present, composing],
   );
 
   function toArtboard(e: React.PointerEvent<HTMLCanvasElement>): [number, number] {
@@ -87,7 +117,7 @@ export function Editor({ initial, masks }: { initial: Project; masks: Map<string
     const id = hitTest(project, masks, x, y);
     setSelectedId(id);
     setError(null);
-    if (!id) return;
+    if (!id || composing) return;
     if (isLocked(project, id)) {
       setError(`${id} is locked. Unlock it to change it.`);
       return;
@@ -120,12 +150,13 @@ export function Editor({ initial, masks }: { initial: Project; masks: Map<string
 
   const sel = selectedId ? getPlacement(project, selectedId) : undefined;
   const selLocked = !!selectedId && isLocked(project, selectedId);
-  const canEdit = !!sel && !selLocked;
+  const canEdit = !!sel && !selLocked && !composing;
 
   const onKeyDown = (e: React.KeyboardEvent) => {
+    if ((e.target as HTMLElement).tagName === 'INPUT') return;
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
       e.preventDefault();
-      setHistory(undo);
+      if (!composing) setHistory(undo);
       return;
     }
     if (!selectedId) return;
@@ -163,12 +194,27 @@ export function Editor({ initial, masks }: { initial: Project; masks: Map<string
           {selLocked ? 'Unlock' : 'Lock'}
         </button>
         <button disabled={!canEdit} onClick={() => apply((p) => removePiece(p, selectedId!))}>Remove from artboard</button>
-        <button disabled={history.past.length === 0} onClick={() => setHistory(undo)}>
+        <button disabled={history.past.length === 0 || composing} onClick={() => setHistory(undo)}>
           Undo ({history.past.length})
         </button>
+        <span style={{ width: 16 }} />
+        <button disabled={!images || project.placements.length === 0} onClick={() => void runExport('artwork')}>
+          Export artwork PNG
+        </button>
+        <button disabled={!images || project.placements.length === 0} onClick={() => void runExport('guide')}>
+          Export assembly guide
+        </button>
       </div>
+      <ComposePanel
+        project={project}
+        images={images}
+        masks={masks}
+        onAccept={acceptProposal}
+        onBusyChange={setComposing}
+      />
       <p aria-live="polite" data-testid="selection-status">{status}</p>
       {error && <p role="alert" style={{ color: '#b00020' }}>{error}</p>}
+      {exportMsg && <p role="status" data-testid="export-status">{exportMsg}</p>}
       {!images && !error && <p>Loading textures…</p>}
       <canvas
         ref={canvasRef}
