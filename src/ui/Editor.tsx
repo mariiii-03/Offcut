@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
   clampCenter,
+  commitChange,
   getPlacement,
   isLocked,
   movePiece,
@@ -15,15 +16,13 @@ import {
   type Project,
   type Result,
 } from '../core/layout';
-import { commitChange } from '../core/layout';
+import { parseProposal } from '../core/compose';
 import { downloadBlob, exportArtworkPng, exportGuidePng } from '../core/export';
-import { hitTest, loadPieceImages, renderProject, type AlphaMask, type PieceImages } from '../core/render';
-import { ComposePanel } from './ComposePanel';
-
-const checker: React.CSSProperties = {
-  backgroundImage: 'conic-gradient(#ccc 25%, #fff 0 50%, #ccc 0 75%, #fff 0)',
-  backgroundSize: '12px 12px',
-};
+import { ARTBOARD_BACKGROUND, hitTest, loadPieceImages, renderProject, type AlphaMask, type PieceImages } from '../core/render';
+import { TopBar } from './TopBar';
+import { ComposePanel, type Proposal } from './ComposePanel';
+import { WorkflowSteps } from './ImportPanel';
+import { Icon } from './icons';
 
 interface Drag {
   id: string;
@@ -34,37 +33,41 @@ interface Drag {
   moved: boolean;
 }
 
-export function Editor({ initial, masks }: { initial: Project; masks: Map<string, AlphaMask> }) {
+type Toast = { kind: 'error' | 'ok' | 'warn'; text: string } | null;
+
+export function Editor({
+  initial,
+  masks,
+  title,
+  synthetic,
+  importButton,
+  sidebarExtras,
+}: {
+  initial: Project;
+  masks: Map<string, AlphaMask>;
+  title: string;
+  synthetic: boolean;
+  importButton: React.ReactNode;
+  sidebarExtras: React.ReactNode;
+}) {
   const [history, setHistory] = useState<History>({ past: [], present: initial });
   const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [toast, setToast] = useState<Toast>(null);
   const [images, setImages] = useState<PieceImages | null>(null);
-  const canvasRef = useRef<HTMLCanvasElement>(null);
-  const drag = useRef<Drag | null>(null);
   const [composing, setComposing] = useState(false);
-  const [exportMsg, setExportMsg] = useState<string | null>(null);
+  const [proposal, setProposal] = useState<Proposal | null>(null);
+  const [exported, setExported] = useState(false);
+  const [tab, setTab] = useState<'edit' | 'layers'>('edit');
+  const [display, setDisplay] = useState<{ w: number; h: number } | null>(null);
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const wrapRef = useRef<HTMLDivElement>(null);
+  const menuRef = useRef<HTMLDetailsElement>(null);
+  const drag = useRef<Drag | null>(null);
   const project = history.present;
+  const shown = proposal?.project ?? project;
+  const frozen = composing || !!proposal;
 
-  async function runExport(kind: 'artwork' | 'guide') {
-    if (!images) return;
-    try {
-      const blob = kind === 'artwork' ? await exportArtworkPng(project, images) : await exportGuidePng(project, images);
-      downloadBlob(blob, kind === 'artwork' ? 'offcut-artwork.png' : 'offcut-assembly-guide.png');
-      setExportMsg(`Exported ${kind === 'artwork' ? 'artwork' : 'assembly guide'} (${Math.round(blob.size / 1024)} KB).`);
-      setError(null);
-    } catch (e) {
-      setExportMsg(null);
-      setError(`Export failed: ${e instanceof Error ? e.message : String(e)}`);
-    }
-  }
-
-  function acceptProposal(next: Project): string | null {
-    const r = commitChange(history.present, next);
-    if (!r.ok) return r.error;
-    setHistory((h) => pushHistory(h, r.project));
-    setSelectedId(null);
-    return null;
-  }
+  const setError = (text: string | null) => setToast(text ? { kind: 'error', text } : null);
 
   useEffect(() => {
     let live = true;
@@ -77,31 +80,74 @@ export function Editor({ initial, masks }: { initial: Project; masks: Map<string
     };
   }, [initial.pieces]);
 
+  // Fit the artboard into the stage without distortion.
+  useLayoutEffect(() => {
+    const el = wrapRef.current;
+    if (!el) return;
+    const fit = () => {
+      const cs = getComputedStyle(el);
+      const aw = el.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight);
+      const ah = el.clientHeight - parseFloat(cs.paddingTop) - parseFloat(cs.paddingBottom);
+      const k = Math.min(aw / project.canvasWidth, ah / project.canvasHeight);
+      if (k > 0) setDisplay({ w: Math.floor(project.canvasWidth * k), h: Math.floor(project.canvasHeight * k) });
+    };
+    fit();
+    const ro = new ResizeObserver(fit);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [project.canvasWidth, project.canvasHeight]);
+
   useEffect(() => {
     const cv = canvasRef.current;
-    if (!cv || !images) return;
+    if (!cv || !images || !display) return;
     const dpr = window.devicePixelRatio || 1;
-    cv.width = Math.round(project.canvasWidth * dpr);
-    cv.height = Math.round(project.canvasHeight * dpr);
-    renderProject(cv.getContext('2d')!, project, images, { overlay: true, selectedId, pixelScale: dpr });
-  }, [project, images, selectedId]);
+    const k = (display.w / shown.canvasWidth) * dpr;
+    cv.width = Math.round(shown.canvasWidth * k);
+    cv.height = Math.round(shown.canvasHeight * k);
+    renderProject(cv.getContext('2d')!, shown, images, {
+      overlay: true,
+      selectedId: proposal ? null : selectedId,
+      pixelScale: k,
+      background: ARTBOARD_BACKGROUND,
+    });
+  }, [shown, images, selectedId, display, proposal]);
 
   const apply = useCallback(
     (fn: (p: Project) => Result) => {
-      if (composing) {
-        setError('Editing is paused while a composition is in progress.');
-        return;
-      }
+      if (composing) return setError('Editing is paused while a composition is in progress.');
+      if (proposal) return setError('Accept or discard the proposal before editing.');
       const r = fn(history.present);
-      if (!r.ok) {
-        setError(r.error);
-        return;
-      }
-      setError(null);
+      if (!r.ok) return setError(r.error);
+      setToast(null);
       setHistory((h) => pushHistory(h, r.project));
     },
-    [history.present, composing],
+    [history.present, composing, proposal],
   );
+
+  async function runExport(kind: 'artwork' | 'guide') {
+    if (menuRef.current) menuRef.current.open = false;
+    if (!images) return;
+    try {
+      const blob = kind === 'artwork' ? await exportArtworkPng(project, images) : await exportGuidePng(project, images);
+      downloadBlob(blob, kind === 'artwork' ? 'offcut-artwork.png' : 'offcut-assembly-guide.png');
+      setExported(true);
+      setToast({ kind: 'ok', text: `Exported ${kind === 'artwork' ? 'artwork PNG' : 'assembly guide'} (${Math.round(blob.size / 1024)} KB).` });
+    } catch (e) {
+      setError(`Export failed: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  }
+
+  function acceptProposal() {
+    if (!proposal) return;
+    // Re-validate against the current accepted project.
+    const checked = parseProposal({ placements: proposal.project.placements }, project);
+    const r = checked.ok ? commitChange(project, checked.project) : checked;
+    if (!r.ok) return setError(`Could not accept proposal: ${r.error}`);
+    setHistory((h) => pushHistory(h, r.project));
+    setProposal(null);
+    setSelectedId(null);
+    setToast({ kind: 'ok', text: 'Proposal accepted. Undo restores the previous layout.' });
+  }
 
   function toArtboard(e: React.PointerEvent<HTMLCanvasElement>): [number, number] {
     const rect = e.currentTarget.getBoundingClientRect();
@@ -113,15 +159,13 @@ export function Editor({ initial, masks }: { initial: Project; masks: Map<string
 
   function onPointerDown(e: React.PointerEvent<HTMLCanvasElement>) {
     if (e.button !== 0 || drag.current) return;
+    if (proposal) return setError('Accept or discard the proposal before editing.');
     const [x, y] = toArtboard(e);
     const id = hitTest(project, masks, x, y);
     setSelectedId(id);
-    setError(null);
+    setToast(null);
     if (!id || composing) return;
-    if (isLocked(project, id)) {
-      setError(`${id} is locked. Unlock it to change it.`);
-      return;
-    }
+    if (isLocked(project, id)) return setError(`${id} is locked. Unlock it to change it.`);
     const pl = getPlacement(project, id)!;
     e.currentTarget.setPointerCapture(e.pointerId);
     drag.current = { id, pointerId: e.pointerId, dx: pl.cx - x, dy: pl.cy - y, base: project, moved: false };
@@ -150,13 +194,17 @@ export function Editor({ initial, masks }: { initial: Project; masks: Map<string
 
   const sel = selectedId ? getPlacement(project, selectedId) : undefined;
   const selLocked = !!selectedId && isLocked(project, selectedId);
-  const canEdit = !!sel && !selLocked && !composing;
+  const canEdit = !!sel && !selLocked && !frozen;
+  const canUndo = history.past.length > 0 && !frozen;
+  const sorted = project.placements.slice().sort((a, b) => b.layer - a.layer);
+  const layerRank = sel ? project.placements.filter((p) => p.layer <= sel.layer).length : 0;
 
   const onKeyDown = (e: React.KeyboardEvent) => {
-    if ((e.target as HTMLElement).tagName === 'INPUT') return;
+    const tag = (e.target as HTMLElement).tagName;
+    if (tag === 'INPUT' || tag === 'TEXTAREA') return;
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
       e.preventDefault();
-      if (!composing) setHistory(undo);
+      if (canUndo) setHistory(undo);
       return;
     }
     if (!selectedId) return;
@@ -167,7 +215,6 @@ export function Editor({ initial, masks }: { initial: Project; masks: Map<string
     else if (k === 'l' || k === 'L') apply((p) => toggleLock(p, selectedId));
     else if (k === 'Delete' || k === 'Backspace') apply((p) => removePiece(p, selectedId));
     else if (k.startsWith('Arrow') && sel) {
-      e.preventDefault();
       const step = e.shiftKey ? 10 : 1;
       const dx = k === 'ArrowLeft' ? -step : k === 'ArrowRight' ? step : 0;
       const dy = k === 'ArrowUp' ? -step : k === 'ArrowDown' ? step : 0;
@@ -176,86 +223,243 @@ export function Editor({ initial, masks }: { initial: Project; masks: Map<string
     e.preventDefault();
   };
 
-  const status = useMemo(() => {
-    if (!sel || !selectedId) return 'No piece selected.';
-    return `${selectedId} · centre (${sel.cx.toFixed(1)}, ${sel.cy.toFixed(1)}) · ${sel.angleDeg}° · layer ${sel.layer}${
-      selLocked ? ' · locked' : ''
-    }`;
-  }, [sel, selectedId, selLocked]);
+  const status =
+    !sel || !selectedId
+      ? 'No piece selected.'
+      : `${selectedId} · centre (${sel.cx.toFixed(1)}, ${sel.cy.toFixed(1)}) · ${sel.angleDeg}° · layer ${sel.layer}${selLocked ? ' · locked' : ''}`;
+  const pieceOf = (id: string) => project.pieces.find((p) => p.id === id)!;
 
   return (
-    <section onKeyDown={onKeyDown}>
-      <div role="toolbar" aria-label="Piece controls" style={{ display: 'flex', gap: 6, flexWrap: 'wrap', margin: '8px 0' }}>
-        <button disabled={!canEdit} onClick={() => apply((p) => rotatePiece(p, selectedId!, -1))}>⟲ −15°</button>
-        <button disabled={!canEdit} onClick={() => apply((p) => rotatePiece(p, selectedId!, 1))}>⟳ +15°</button>
-        <button disabled={!canEdit} onClick={() => apply((p) => shiftLayer(p, selectedId!, -1))}>Send backward</button>
-        <button disabled={!canEdit} onClick={() => apply((p) => shiftLayer(p, selectedId!, 1))}>Bring forward</button>
-        <button disabled={!sel} aria-pressed={selLocked} onClick={() => apply((p) => toggleLock(p, selectedId!))}>
-          {selLocked ? 'Unlock' : 'Lock'}
+    <div className="app" onKeyDown={onKeyDown}>
+      <TopBar
+        title={title}
+        badges={
+          <>
+            {synthetic && (
+              <span className="chip warn" role="note" title="Generated test image, not a real photograph">
+                SYNTHETIC FIXTURE · not a real photo
+              </span>
+            )}
+            <span className="chip">{project.pieces.length} pieces</span>
+          </>
+        }
+      >
+        <button className="btn ghost" aria-label={`Undo (${history.past.length})`} disabled={!canUndo} onClick={() => setHistory(undo)}>
+          <Icon.undo />
+          Undo
         </button>
-        <button disabled={!canEdit} onClick={() => apply((p) => removePiece(p, selectedId!))}>Remove from artboard</button>
-        <button disabled={history.past.length === 0 || composing} onClick={() => setHistory(undo)}>
-          Undo ({history.past.length})
-        </button>
-        <span style={{ width: 16 }} />
-        <button disabled={!images || project.placements.length === 0} onClick={() => void runExport('artwork')}>
-          Export artwork PNG
-        </button>
-        <button disabled={!images || project.placements.length === 0} onClick={() => void runExport('guide')}>
-          Export assembly guide
-        </button>
-      </div>
-      <ComposePanel
-        project={project}
-        images={images}
-        masks={masks}
-        onAccept={acceptProposal}
-        onBusyChange={setComposing}
-      />
-      <p aria-live="polite" data-testid="selection-status">{status}</p>
-      {error && <p role="alert" style={{ color: '#b00020' }}>{error}</p>}
-      {exportMsg && <p role="status" data-testid="export-status">{exportMsg}</p>}
-      {!images && !error && <p>Loading textures…</p>}
-      <canvas
-        ref={canvasRef}
-        tabIndex={0}
-        aria-label={`Artboard ${project.canvasWidth}×${project.canvasHeight}. Keys: R rotate, Shift+R rotate back, [ ] layer, L lock, arrows move, Delete remove, Ctrl+Z undo.`}
-        style={{ width: '100%', maxWidth: project.canvasWidth, aspectRatio: `${project.canvasWidth} / ${project.canvasHeight}`, border: '1px solid #999', touchAction: 'none', display: 'block' }}
-        onPointerDown={onPointerDown}
-        onPointerMove={onPointerMove}
-        onPointerUp={endDrag}
-        onPointerCancel={endDrag}
-      />
-      <h2 style={{ fontSize: 15 }}>Inventory ({project.pieces.length} pieces · shared scale {project.sharedScale.toFixed(4)})</h2>
-      <ul style={{ display: 'flex', flexWrap: 'wrap', gap: 8, listStyle: 'none', padding: 0 }}>
-        {project.pieces.map((p) => {
-          const placed = !!getPlacement(project, p.id);
-          const locked = isLocked(project, p.id);
-          return (
-            <li key={p.id} style={{ textAlign: 'center', outline: p.id === selectedId ? '2px solid #0066ff' : 'none', padding: 4 }}>
-              <button
-                onClick={() => setSelectedId(placed ? p.id : null)}
-                aria-label={`Select ${p.id}`}
-                style={{ padding: 0, border: 'none', background: 'none', cursor: 'pointer' }}
-              >
-                <img src={p.png} alt={`Piece ${p.id}`} style={{ ...checker, width: 80, height: 80, objectFit: 'contain' }} />
+        <span className="divider" />
+        {importButton}
+        <details className="menu" ref={menuRef}>
+          <summary className="btn primary" aria-label="Export menu" aria-disabled={!images || project.placements.length === 0}>
+            <Icon.download />
+            Export
+            <Icon.chevron />
+          </summary>
+          <div className="menu-list" role="menu">
+            <button role="menuitem" className="btn" disabled={!images || project.placements.length === 0} onClick={() => void runExport('artwork')}>
+              Export artwork PNG
+            </button>
+            <button role="menuitem" className="btn" disabled={!images || project.placements.length === 0} onClick={() => void runExport('guide')}>
+              Export assembly guide
+            </button>
+          </div>
+        </details>
+      </TopBar>
+
+      <main className="workspace">
+        <nav className="panel sidebar" aria-label="Workflow">
+          <WorkflowSteps imported editing exported={exported} />
+          {sidebarExtras}
+        </nav>
+
+        <section className="panel stage" aria-label="Artboard">
+          {proposal ? (
+            <div className="pill proposal-bar" data-testid="proposal">
+              <p>
+                {proposal.source === 'fixture'
+                  ? 'Proposal preview: FIXTURE output (deterministic test arrangement, NOT AI)'
+                  : `Proposal preview: live AI output (${proposal.model}), validated`}
+                {' · '}
+                {proposal.project.placements.length} of {proposal.project.pieces.length} pieces placed
+                {proposal.obscured.length > 0 && ` · hidden under others: ${proposal.obscured.join(', ')}`}
+              </p>
+              <button className="btn sm primary" onClick={acceptProposal}>
+                Accept proposal
               </button>
-              <div>{p.id} · {p.width}×{p.height}</div>
-              <div>{locked ? 'locked' : placed ? 'placed' : 'in inventory'}</div>
-              {!placed && (
-                <button
-                  onClick={() => {
-                    apply((pr) => placePiece(pr, p.id));
-                    setSelectedId(p.id);
-                  }}
-                >
-                  Add to artboard
-                </button>
-              )}
-            </li>
-          );
-        })}
-      </ul>
-    </section>
+              <button className="btn sm" onClick={() => setProposal(null)}>
+                Discard proposal
+              </button>
+            </div>
+          ) : (
+            <div className="pill">
+              <span className="status" aria-live="polite" data-testid="selection-status">
+                {status}
+              </span>
+            </div>
+          )}
+          <div className="canvas-wrap" ref={wrapRef}>
+            <canvas
+              ref={canvasRef}
+              tabIndex={0}
+              className={`artboard${proposal ? ' previewing' : ''}`}
+              aria-label={`Artboard ${project.canvasWidth}×${project.canvasHeight}. Keys: R rotate, Shift+R rotate back, [ ] layer, L lock, arrows move, Delete remove, Ctrl+Z undo.`}
+              style={display ? { width: display.w, height: display.h } : { visibility: 'hidden' }}
+              onPointerDown={onPointerDown}
+              onPointerMove={onPointerMove}
+              onPointerUp={endDrag}
+              onPointerCancel={endDrag}
+            />
+          </div>
+          {!images && !toast && <div className="toast">Loading textures…</div>}
+          {toast && (
+            <div
+              className={`toast ${toast.kind}`}
+              role={toast.kind === 'error' ? 'alert' : 'status'}
+              data-testid={toast.text.startsWith('Exported') ? 'export-status' : undefined}
+            >
+              {toast.text}
+            </div>
+          )}
+        </section>
+
+        <aside className="right" aria-label="Inspector">
+          <section className="panel card">
+            <div className="tabs" role="tablist">
+              <button role="tab" className="tab" aria-selected={tab === 'edit'} onClick={() => setTab('edit')}>
+                <Icon.sliders />
+                Edit
+              </button>
+              <button role="tab" className="tab" aria-selected={tab === 'layers'} onClick={() => setTab('layers')}>
+                <Icon.layers />
+                Layers
+              </button>
+            </div>
+            {tab === 'edit' ? (
+              sel && selectedId ? (
+                <>
+                  <div className="card-head">
+                    <h2>Piece {selectedId}</h2>
+                    <span className={`chip${selLocked ? ' accent' : ''}`}>{selLocked ? 'Locked' : `${pieceOf(selectedId).width}×${pieceOf(selectedId).height}px`}</span>
+                  </div>
+                  <div className="row">
+                    <span className="row-label">Rotation</span>
+                    <div className="row-controls">
+                      <button className="btn icon" aria-label="Rotate −15°" title="Rotate −15° (Shift+R)" disabled={!canEdit} onClick={() => apply((p) => rotatePiece(p, selectedId, -1))}>
+                        <Icon.rotL />
+                      </button>
+                      <span className="value" aria-label="Angle">{sel.angleDeg}°</span>
+                      <button className="btn icon" aria-label="Rotate +15°" title="Rotate +15° (R)" disabled={!canEdit} onClick={() => apply((p) => rotatePiece(p, selectedId, 1))}>
+                        <Icon.rotR />
+                      </button>
+                    </div>
+                  </div>
+                  <div className="row">
+                    <span className="row-label">Layer</span>
+                    <div className="row-controls">
+                      <button className="btn icon" aria-label="Send backward" title="Send backward ([)" disabled={!canEdit} onClick={() => apply((p) => shiftLayer(p, selectedId, -1))}>
+                        <Icon.back />
+                      </button>
+                      <span className="value">{layerRank} / {project.placements.length}</span>
+                      <button className="btn icon" aria-label="Bring forward" title="Bring forward (])" disabled={!canEdit} onClick={() => apply((p) => shiftLayer(p, selectedId, 1))}>
+                        <Icon.front />
+                      </button>
+                    </div>
+                  </div>
+                  <button
+                    className="row switch-row"
+                    role="switch"
+                    aria-checked={selLocked}
+                    disabled={frozen}
+                    onClick={() => apply((p) => toggleLock(p, selectedId))}
+                  >
+                    <span className="label">
+                      {selLocked ? <Icon.lock /> : <Icon.unlock />}
+                      {selLocked ? 'Unlock piece' : 'Lock piece'}
+                    </span>
+                    <span className={`switch${selLocked ? ' on' : ''}`} />
+                  </button>
+                  <button className="btn danger" disabled={!canEdit} onClick={() => apply((p) => removePiece(p, selectedId))}>
+                    <Icon.trash />
+                    Remove from artboard
+                  </button>
+                </>
+              ) : (
+                <p className="hint">Select a piece on the artboard or in the tray. Drag to move; rotate in 15° steps. Pieces keep their photographed size.</p>
+              )
+            ) : (
+              <ul className="layers" aria-label="Layers, top first">
+                {sorted.map((pl) => (
+                  <li key={pl.pieceId}>
+                    <button aria-current={pl.pieceId === selectedId} onClick={() => { setSelectedId(pl.pieceId); setTab('edit'); }}>
+                      <img src={pieceOf(pl.pieceId).png} alt="" />
+                      {pl.pieceId}
+                      <span className="meta">
+                        {isLocked(project, pl.pieceId) ? 'locked · ' : ''}
+                        {pl.angleDeg}°
+                      </span>
+                    </button>
+                  </li>
+                ))}
+                {sorted.length === 0 && <li className="hint">The artboard is empty.</li>}
+              </ul>
+            )}
+          </section>
+          <ComposePanel
+            project={project}
+            images={images}
+            masks={masks}
+            disabled={!!proposal}
+            onProposal={(p) => {
+              setProposal(p);
+              setToast(p.obscured.length ? { kind: 'warn', text: `Review: ${p.obscured.join(', ')} fully hidden.` } : null);
+            }}
+            onBusyChange={setComposing}
+            onError={(m) => setError(m)}
+          />
+        </aside>
+
+        <section className="panel tray" aria-label="Extracted pieces">
+          <div className="tray-head">
+            <Icon.layers />
+            Extracted Pieces ({project.pieces.length})
+            <span className="muted small">· shared scale {project.sharedScale.toFixed(4)} · {project.placements.length} on artboard</span>
+          </div>
+          <ul className="tray-list">
+            {project.pieces.map((p) => {
+              const placed = !!getPlacement(project, p.id);
+              const locked = isLocked(project, p.id);
+              return (
+                <li key={p.id} className={`piece-card${p.id === selectedId ? ' selected' : ''}${placed ? '' : ' unplaced'}`}>
+                  <button className="thumb" aria-label={`Select ${p.id}`} onClick={() => setSelectedId(placed ? p.id : null)}>
+                    <img src={p.png} alt={`Piece ${p.id}`} />
+                  </button>
+                  {locked && (
+                    <span className="lock-badge" aria-label="locked">
+                      <Icon.lock />
+                    </span>
+                  )}
+                  {!placed && (
+                    <button
+                      className="btn sm primary add"
+                      onClick={() => {
+                        apply((pr) => placePiece(pr, p.id));
+                        setSelectedId(p.id);
+                      }}
+                    >
+                      Add to artboard
+                    </button>
+                  )}
+                  <span className="label">
+                    {p.id}
+                    <span className="muted">{locked ? 'locked' : placed ? 'placed' : 'in tray'}</span>
+                  </span>
+                </li>
+              );
+            })}
+          </ul>
+        </section>
+      </main>
+    </div>
   );
 }

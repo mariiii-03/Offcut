@@ -4,7 +4,7 @@
  * real-world measurement is claimed.
  */
 import { getPiece, scaledSize, type Project } from './layout';
-import { renderProject, type PieceImages } from './render';
+import { ARTBOARD_BACKGROUND, renderProject, type PieceImages } from './render';
 
 export const MAX_EXPORT_SIDE = 8192;
 
@@ -71,7 +71,7 @@ export async function exportArtworkPng(project: Project, images: PieceImages): P
   cv.height = Math.round(project.canvasHeight * k);
   const ctx = cv.getContext('2d');
   if (!ctx) throw new ExportError('Canvas 2D is unavailable.');
-  renderProject(ctx, project, images, { overlay: false, background: '#ffffff', pixelScale: k });
+  renderProject(ctx, project, images, { overlay: false, background: ARTBOARD_BACKGROUND, pixelScale: k });
   return toBlob(cv);
 }
 
@@ -108,7 +108,7 @@ export async function exportGuidePng(project: Project, images: PieceImages): Pro
   const art = document.createElement('canvas');
   art.width = Math.round(artW);
   art.height = Math.round(artH);
-  renderProject(art.getContext('2d')!, project, images, { overlay: false, background: '#ffffff', pixelScale: k });
+  renderProject(art.getContext('2d')!, project, images, { overlay: false, background: ARTBOARD_BACKGROUND, pixelScale: k });
   const top = headerH;
   ctx.drawImage(art, pad, top);
   ctx.strokeStyle = '#000';

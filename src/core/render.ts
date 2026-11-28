@@ -107,30 +107,53 @@ export function renderProject(
     ctx.translate(pl.cx, pl.cy);
     ctx.rotate((pl.angleDeg * Math.PI) / 180);
     ctx.drawImage(img, -w / 2, -h / 2, w, h);
-    if (overlay) {
-      const lw = 2 / pixelScale;
-      if (pl.pieceId === selectedId) {
-        ctx.lineWidth = lw * 1.5;
-        ctx.strokeStyle = '#0066ff';
-        ctx.setLineDash([]);
-        ctx.strokeRect(-w / 2, -h / 2, w, h);
-      } else if (isLocked(project, pl.pieceId)) {
-        ctx.lineWidth = lw;
-        ctx.strokeStyle = '#666';
-        ctx.setLineDash([6 / pixelScale, 4 / pixelScale]);
-        ctx.strokeRect(-w / 2, -h / 2, w, h);
-      }
-      if (isLocked(project, pl.pieceId)) {
-        ctx.rotate((-pl.angleDeg * Math.PI) / 180);
-        ctx.setLineDash([]);
-        ctx.fillStyle = '#333';
-        ctx.font = `${14 / pixelScale}px sans-serif`;
-        ctx.textAlign = 'center';
-        ctx.textBaseline = 'middle';
-        ctx.fillText('🔒', 0, 0);
-      }
-    }
     ctx.restore();
   }
+  // Overlay pass (editing only): drawn after all pieces so marks stay visible.
+  if (overlay) {
+    const u = 1 / pixelScale; // one output pixel in artboard units
+    for (const pl of ordered) {
+      const piece = getPiece(project, pl.pieceId);
+      if (!piece || !images.get(pl.pieceId)) continue;
+      const { w, h } = scaledSize(project, piece);
+      const locked = isLocked(project, pl.pieceId);
+      if (pl.pieceId !== selectedId && !locked) continue;
+      ctx.save();
+      ctx.translate(pl.cx, pl.cy);
+      ctx.rotate((pl.angleDeg * Math.PI) / 180);
+      if (pl.pieceId === selectedId) {
+        ctx.lineWidth = 2 * u;
+        ctx.strokeStyle = '#8b5cf6';
+        ctx.strokeRect(-w / 2, -h / 2, w, h);
+      } else {
+        ctx.lineWidth = 1.5 * u;
+        ctx.strokeStyle = 'rgba(60, 50, 90, 0.7)';
+        ctx.setLineDash([6 * u, 4 * u]);
+        ctx.strokeRect(-w / 2, -h / 2, w, h);
+        ctx.setLineDash([]);
+      }
+      if (locked) {
+        ctx.rotate((-pl.angleDeg * Math.PI) / 180);
+        drawLockBadge(ctx, u);
+      }
+      ctx.restore();
+    }
+  }
   ctx.restore();
+}
+
+export const ARTBOARD_BACKGROUND = '#f3eee4';
+
+function drawLockBadge(ctx: CanvasRenderingContext2D, u: number) {
+  ctx.fillStyle = 'rgba(23, 18, 31, 0.82)';
+  ctx.beginPath();
+  ctx.arc(0, 0, 14 * u, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.strokeStyle = '#ffffff';
+  ctx.fillStyle = '#ffffff';
+  ctx.lineWidth = 1.8 * u;
+  ctx.beginPath();
+  ctx.arc(0, -2 * u, 3.6 * u, Math.PI, 0);
+  ctx.stroke();
+  ctx.fillRect(-5.5 * u, -2 * u, 11 * u, 8 * u);
 }

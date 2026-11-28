@@ -1,6 +1,7 @@
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { App } from './ui/App';
+import './ui/styles.css';
 
 // Dev-only: ?fixture=/tests/fixtures/<file> auto-imports a synthetic test image.
 let fixtureUrl: string | undefined;

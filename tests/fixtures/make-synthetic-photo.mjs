@@ -35,7 +35,10 @@ const rectPoly = (cx, cy, w, h, rot) =>
     cx + x * Math.cos(rot) - y * Math.sin(rot), cy + x * Math.sin(rot) + y * Math.cos(rot),
   ]);
 
-const pieces = [
+// Variants (all synthetic): default | second (different scraps) | touching (two
+// scraps overlap: merged-piece warning) | edge (a scrap crosses the photo edge: rejected).
+const variant = process.argv[2] ?? 'default';
+const base = [
   { poly: scrap(330, 300, 190, 120, 0.2, 0.12), rgb: [214, 72, 58], stripe: true },
   { poly: scrap(860, 280, 150, 150, 0, 0.08), rgb: [238, 202, 84] },
   { poly: rectPoly(1300, 330, 260, 170, -0.15), rgb: [62, 128, 196], dots: true },
@@ -43,6 +46,22 @@ const pieces = [
   { poly: scrap(860, 850, 210, 110, -0.3, 0.15), rgb: [92, 160, 104] },
   { poly: [[1150, 700], [1460, 760], [1250, 1050]], rgb: [222, 140, 176] },
 ];
+const variants = {
+  default: () => base,
+  second: () => [
+    { poly: scrap(300, 260, 140, 140, 0, 0.1), rgb: [240, 170, 60] },
+    { poly: rectPoly(760, 250, 380, 120, 0.1), rgb: [70, 90, 170], stripe: true },
+    { poly: scrap(1280, 300, 170, 200, -0.4, 0.12), rgb: [120, 180, 90] },
+    { poly: [[200, 620], [560, 640], [380, 1000]], rgb: [200, 60, 90] },
+    { poly: scrap(800, 820, 230, 150, 0.2, 0.14), rgb: [235, 228, 210], lines: true },
+    { poly: rectPoly(1300, 860, 220, 220, 0.5), rgb: [90, 170, 190], dots: true },
+    { poly: scrap(1010, 520, 70, 90, 0, 0.1), rgb: [250, 220, 120] },
+  ],
+  touching: () => [...base.slice(0, 3), { poly: rectPoly(800, 800, 480, 70, 0), rgb: [92, 160, 104] }, { poly: rectPoly(595, 990, 70, 330, 0), rgb: [222, 140, 176] }],
+  edge: () => [...base.slice(0, 5), { poly: rectPoly(1545, 700, 170, 180, 0), rgb: [222, 140, 176] }],
+};
+const pieces = variants[variant]?.();
+if (!pieces) throw new Error(`unknown variant ${variant}`);
 const boxes = pieces.map(({ poly }) => {
   const xs = poly.map((p) => p[0]), ys = poly.map((p) => p[1]);
   return [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)];
@@ -93,6 +112,6 @@ const png = Buffer.concat([
   Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]),
   chunk('IHDR', ihdr), chunk('IDAT', deflateSync(raw, { level: 9 })), chunk('IEND', Buffer.alloc(0)),
 ]);
-const out = new URL('./synthetic-scraps.png', import.meta.url);
+const out = new URL(variant === 'default' ? './synthetic-scraps.png' : `./synthetic-scraps-${variant}.png`, import.meta.url);
 writeFileSync(out, png);
 console.log(`wrote ${out.pathname} (${W}x${H}, ${pieces.length} synthetic scraps)`);

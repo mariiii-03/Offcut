@@ -1,0 +1,8 @@
+{
+  "port": "5180",
+  "results": [
+    "PASS synthetic photo A: 6 pieces extracted — Filesynthetic-scraps.pngPieces6Photo1600×1200Backgroundrgb(43, 45, 49)Threshold30.0Noise removed0",
+    "PASS unconfigured: labelled non-AI, Compose disabled — AI unavailable: AI is not configured (OFFCUT_AI_PROVIDER is unset). Manual editing (non-AI) remains available."
+  ],
+  "logs": []
+}
