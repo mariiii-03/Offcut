@@ -1,92 +1,60 @@
 # OFFCUT build status
 
-Scope followed: Phase 1, then the "final continuous implementation order" (`~/Downloads/message.txt`) after the user said "Continue". That order covers the editor, AI composition, export, verification and docs. Final UI/UX styling is not started; it waits for the user's Mobbin references.
+Latest run: `FINAL_OPUS_PROMPT.md`. It covered the approved UI, verification, demo recording and docs. Nothing was committed or pushed in this run.
 
 ## Status by feature
 
-| Feature | Implemented | Synthetic or fixture verification | Real-photo verification | Live inference verification |
+| Feature | Implemented | Synthetic or fixture verification | Real-photo verification | Live inference |
 | --- | --- | --- | --- | --- |
-| Extraction (`segment.ts`) | yes | yes | **pending** | n/a |
+| Extraction (`segment.ts`) | yes | yes: photos A and B, repeat import, touching scraps, edge rejection | **pending** (no photos supplied) | n/a |
 | Editor: select, drag, rotate, layers, add/remove, lock, undo, alpha hit test | yes | yes | **pending** | n/a |
-| AI adapter (anthropic, openai, fixture), validation, preview/accept/discard, cancel, timeout | yes | yes (mocked providers and fixture provider) | **pending** | **pending: no authorized credentials** |
-| Clean PNG export and numbered assembly guide | yes | yes | **pending** | n/a |
-| Physical reconstruction from the guide | n/a | no | **pending** | n/a |
+| AI adapter, validation, preview/accept/discard, cancel, timeout | yes | yes: mocked providers and the fixture provider | **pending** | **unverified** (no `.env` or provider) |
+| Artwork PNG and numbered assembly guide | yes | yes | **pending** | n/a |
+| Approved dark UI (1600×900 and 1280×720) | yes | screenshots in `demo/screenshots/` | **pending** | n/a |
+| Silent demo video | yes | `demo/OFFCUT_Demo.mp4` (synthetic inputs, FIXTURE mode) | **pending** | **pending** |
+| Physical reconstruction | n/a | no | **pending** | n/a |
+
+## UI (this run)
+
+- **Layout:**
+  - Dark charcoal and lavender theme (`src/ui/styles.css`).
+  - Top bar: Undo, Import photo, and an Export menu.
+  - Numbered workflow sidebar showing the source photo, extraction stats and errors.
+  - Large central artboard, sized to fit the stage without distortion (ResizeObserver; pointer mapping uses the canvas rect).
+  - Status pill and toasts on the artboard.
+  - Inspector with Edit and Layers tabs, plus the AI Compose card.
+  - Horizontal tray of the extracted cutouts.
+- **Accessibility and test hooks:**
+  - ARIA labels on icon buttons; the lock is a `role=switch`.
+  - Test hooks kept: `selection-status`, `ai-status`, `proposal`, `export-status`, `extraction-summary`.
+  - The goal field is a textarea and is excluded from editor shortcuts.
+- **Proposal preview:** shown on the main artboard (dashed outline, "FIXTURE … NOT AI" bar). Editing is frozen until you accept or discard.
+- **Left out on purpose (unsupported):** zoom, redo, autosave, resize handles, a "Recompose" button and a "preserve locks" checkbox. Locks are always enforced.
+- **Visual changes:** the renderer draws a lavender selection outline and a drawn padlock badge on locked pieces. The artboard background `#f3eee4` is shared by the editor and the artwork export.
+- **Unchanged:** contracts, API, validation, export logic.
+
+## Test results (actual, this run)
+
+- `npm test`: 49/49 pass. `npm run typecheck`: pass. `npm run build`: pass. The bundle has no `OFFCUT_AI` names and no fixture loader.
+- `tests/e2e/workflow-check.mjs` at 1600×900 with the fixture server: **29/29 pass** and no console errors. That is the earlier 13-check baseline plus editor, extraction, failure and repeatability checks.
+- The same script against an unconfigured server: 2/2 pass (non-AI label, Compose disabled).
+- Details are in `demo/EVIDENCE.md`. Raw results are in `demo/e2e-results-*.json`.
+
+## Blockers (verification only)
+
+1. No real photographs in `tests/fixtures/private/`, which didn't exist.
+2. No authorized AI provider configured (`.env` absent).
+3. No physical reconstruction.
+4. A team member still needs to document a human review of an AI-assisted change.
 
 ## Contracts
 
-`Piece { id, png, width, height, sourceBounds }`
-- Units are normalized photo pixels.
-- IDs are `P01…` in reading order.
-
-`Placement { pieceId, cx, cy, angleDeg, layer }`
-- Units are artboard pixels; `cx, cy` is the piece centre.
-- `angleDeg` is clockwise, in [0, 360), and a multiple of 15.
-- `layer` is a unique integer; higher draws on top.
-
-`Project { canvasWidth, canvasHeight, sharedScale, pieces, placements, lockedIds }`
-- Drawn size = piece size × `sharedScale`.
-
-AI endpoint `/api/compose`:
-- `GET` returns `{ configured, source | error }`, with no secrets.
-- `POST` takes a `ComposeRequest` and returns `{ source: 'live' | 'fixture', model, placements }`.
-- Error responses are `{ code, error }`, with HTTP status 400, 413, 422, 502, 503 or 504.
-
-Rejected proposals:
-- unknown or duplicate IDs
-- invalid JSON
-- missing or non-finite values
-- non-integer or repeated layers
-- angles off the 15° grid
-- extra transform fields
-- placements outside the artboard
-- an empty layout
-- a locked piece that changed or is missing
-
-Rules:
-- Each Compose press makes exactly one request, with no automatic retries.
-- A failed request never changes the accepted project.
-- Accepting a proposal re-validates it against the current project.
-
-## Test results (actual)
-
-- `npm test`: 49/49 pass in 3 files.
-  - `segment.test.ts`: 12.
-  - `layout.test.ts`: 16.
-  - `compose.test.ts`: 21, covering malformed responses, locks, timeout, cancel, key redaction, the HTTP handler, the guide and hidden-piece detection.
-- `npm run typecheck`: pass. `npm run build`: pass. The production bundle contains no `OFFCUT_AI` names and no `?fixture=` loader.
-- `tests/e2e/editor-check.mjs` (synthetic image): all pass.
-  - Drag moved the piece by exactly (+150, +100).
-  - Rotation steps landed on 45° and then 30°.
-  - Raising the layer, the lock, unlock and undo all worked.
-  - A click on a transparent area selected nothing.
-- `tests/e2e/workflow-check.mjs` (synthetic image, fixture provider): 13/13 pass.
-  - **Labels:** the fixture banner and "NOT AI" label are shown.
-  - **Compose:** an empty goal is rejected. The preview leaves the artwork unchanged, discard works, and accept adds an undo step.
-  - **Locks:** the locked piece is identical after two recompositions.
-  - **Undo:** works.
-  - **Export:** the artwork PNG is 1600×1200 (native resolution) and the guide PNG is 1240×1850. An empty artboard disables export.
-  - **No AI configured:** the app shows a non-AI label and Compose is disabled.
-  - **Console:** no errors.
-- Evidence (all from the synthetic image or fixture provider): `docs/phase1-editor-synthetic.png`, `docs/workflow-synthetic-fixture.png`, `docs/export-artwork-synthetic-fixture.png`, `docs/export-guide-synthetic-fixture.png`.
-
-## Remaining verification blockers
-
-1. No real photograph yet. Edge quality, colour fidelity and relative sizes on real paper are unverified. A second real photo is also needed.
-2. No authorized AI credentials. Live structured output from Anthropic or OpenAI is untested; only mocked request and response shapes are tested.
-3. Physical reconstruction from the guide has not been done or photographed.
-
-## Known limitations
-
-- Touching pieces merge into one; the app warns but cannot split them. Perspective is not corrected.
-- Locked pieces must be copied exactly by the model, or the proposal is rejected.
-- The browser times out after 90 s; the server timeout is configurable up to 300 s.
-- Vite prints a warning that config imports lack file extensions (a future default). It does not affect behaviour.
-
-## Next
-
-1. Verify with a real photo and live AI, then record the results here.
-2. Phase 5: visual design from the user's references.
+The contracts are unchanged; see `README.md`.
 
 ## Commands
 
-`npm install` · `npm run dev` · `npm test` · `npm run typecheck` · `npm run build` · `npm run preview`
+`npm install` · `npm run dev` · `npm test` · `npm run typecheck` · `npm run build`
+
+Fixture demo: `env OFFCUT_AI_PROVIDER=fixture npm run dev`, then open `http://localhost:5173/?fixture=/tests/fixtures/synthetic-scraps.png`.
+
+Recording and checks: see `DEMO.md`.

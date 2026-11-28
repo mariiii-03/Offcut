@@ -2,6 +2,10 @@
 
 Offcut turns a photo of real paper scraps into editable collage artwork, made only from the pieces it extracts. You can then rebuild the artwork with the actual paper by following a numbered assembly guide.
 
+![OFFCUT studio (synthetic test image, fixture mode)](demo/screenshots/00-studio-1600x900.png)
+
+*This screenshot shows a synthetic generated test image. Real-photo and live-AI verification are pending; see `demo/EVIDENCE.md`.*
+
 Each piece keeps its original shape, texture, colour and relative size. Pieces can only be moved, rotated in 15° steps, layered and locked. They are never resized, recoloured, flipped or duplicated.
 
 ## Setup
@@ -81,7 +85,8 @@ Timeouts: the server timeout defaults to 60 s (`OFFCUT_AI_TIMEOUT_MS`, maximum 3
 | `src/core/compose.ts` | Builds the AI request and the labelled contact sheet, validates proposals (`parseProposal`), and runs the browser client with timeout and cancel. |
 | `src/core/export.ts` | Exports the clean artwork PNG and the numbered assembly guide PNG. |
 | `server/ai/` | Server-side provider adapter (anthropic, openai, fixture) and the `/api/compose` route on the Vite server. |
-| `src/ui/` | App, import panel, editor and compose panel. The styling is deliberately plain for now. |
+| `src/ui/` | Single workspace: top bar (Undo, Import, Export menu), numbered workflow sidebar with extraction details, central artboard, inspector (Edit and Layers tabs), AI Compose card and a materials tray. Styles are in `styles.css`. Tested at 1600×900 and 1280×720. |
+| `tests/e2e/` | Headless-Chrome (DevTools protocol) workflow check (`workflow-check.mjs`) and demo recorder (`record-demo.mjs`). |
 
 Contracts:
 - `Piece { id, png, width, height, sourceBounds }`
@@ -101,6 +106,18 @@ Proposals are rejected for any of these:
 - an empty layout
 - a locked piece that changed or is missing
 
-Verification status is tracked in `BUILD_STATUS.md`. Demo steps are in `DEMO.md`.
+## Verification status
 
-Built with AI-assisted development, reviewed by a human.
+| Area | Status |
+| --- | --- |
+| Unit tests, type checking, build | Pass (49/49 tests) |
+| Browser workflow check | 29/29 pass, on synthetic images with the fixture provider |
+| Real photographs | **Pending** |
+| Live AI inference | **Unverified.** No authorized provider has been configured. |
+| Physical reconstruction | **Pending** |
+
+Full details are in `BUILD_STATUS.md` and `demo/EVIDENCE.md`. Demo and recording steps are in `DEMO.md`.
+
+## AI-assisted development
+
+The code was written with Claude Opus in Kiro, following the team's written briefs. The team committed each phase. No specific human review of an AI-assisted change, or its outcome, has been documented yet; that record is still pending.
