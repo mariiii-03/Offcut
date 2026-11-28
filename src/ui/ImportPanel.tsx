@@ -15,18 +15,29 @@ export interface ImportOutcome {
   pieces: Piece[];
 }
 
-const checker: React.CSSProperties = {
-  backgroundImage: 'conic-gradient(#ccc 25%, #fff 0 50%, #ccc 0 75%, #fff 0)',
-  backgroundSize: '12px 12px',
-};
-
-export function ImportPanel({ onImported }: { onImported?: (o: ImportOutcome) => void }) {
+export function ImportPanel({
+  onImported,
+  fixtureUrl,
+}: {
+  onImported?: (o: ImportOutcome) => void;
+  fixtureUrl?: string;
+}) {
   const [outcome, setOutcome] = useState<ImportOutcome | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const fixtureLoaded = useRef(false);
 
-  async function handleFile(file: File) {
+  useEffect(() => {
+    if (!fixtureUrl || fixtureLoaded.current) return;
+    fixtureLoaded.current = true;
+    fetch(fixtureUrl)
+      .then((r) => (r.ok ? r.blob() : Promise.reject(new Error(`HTTP ${r.status}`))))
+      .then((b) => handleFile(b))
+      .catch((e) => setError(`Could not load fixture: ${String(e)}`));
+  }, [fixtureUrl]);
+
+  async function handleFile(file: Blob) {
     setBusy(true);
     setError(null);
     try {
@@ -91,17 +102,10 @@ export function ImportPanel({ onImported }: { onImported?: (o: ImportOutcome) =>
               {w.message} Retake if pieces merged.
             </p>
           ))}
-          <canvas ref={canvasRef} style={{ maxWidth: '100%', maxHeight: '50vh', border: '1px solid #999' }} />
-          <ul style={{ display: 'flex', flexWrap: 'wrap', gap: 8, listStyle: 'none', padding: 0 }}>
-            {outcome.pieces.map((p) => (
-              <li key={p.id} style={{ textAlign: 'center' }}>
-                <img src={p.png} alt={`Piece ${p.id}`} style={{ ...checker, maxWidth: 120, maxHeight: 120 }} />
-                <div>
-                  {p.id} · {p.width}×{p.height}
-                </div>
-              </li>
-            ))}
-          </ul>
+          <details>
+            <summary>Extraction preview (source photo with detected pieces)</summary>
+            <canvas ref={canvasRef} style={{ maxWidth: '100%', maxHeight: '40vh', border: '1px solid #999' }} />
+          </details>
         </>
       )}
     </section>

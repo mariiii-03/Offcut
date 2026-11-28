@@ -1,0 +1,121 @@
+/**
+ * Shared Canvas 2D renderer for editing, preview and (later) export, plus
+ * alpha-mask hit testing via the inverse placement transform.
+ * Overlays are drawn only when `overlay` is true, so the same call with
+ * overlay=false produces a clean artwork image.
+ */
+import { getPiece, isLocked, scaledSize, worldToPiece, type Project } from './layout';
+import type { Piece, RGBAImage } from './segment';
+
+export interface AlphaMask {
+  width: number;
+  height: number;
+  alpha: Uint8Array;
+}
+
+export type PieceImages = Map<string, CanvasImageSource>;
+
+export function alphaMaskFromRGBA(img: RGBAImage): AlphaMask {
+  const alpha = new Uint8Array(img.width * img.height);
+  for (let p = 0; p < alpha.length; p++) alpha[p] = img.data[p * 4 + 3];
+  return { width: img.width, height: img.height, alpha };
+}
+
+/** Topmost placed piece whose opaque pixel lies under (x, y), or null. */
+export function hitTest(
+  project: Project,
+  masks: Map<string, AlphaMask>,
+  x: number,
+  y: number,
+  alphaThreshold = 128,
+): string | null {
+  const ordered = project.placements.slice().sort((a, b) => b.layer - a.layer);
+  for (const pl of ordered) {
+    const piece = getPiece(project, pl.pieceId);
+    const mask = masks.get(pl.pieceId);
+    if (!piece || !mask) continue;
+    const [px, py] = worldToPiece(project, pl, piece, x, y);
+    const ix = Math.floor((px / piece.width) * mask.width);
+    const iy = Math.floor((py / piece.height) * mask.height);
+    if (ix < 0 || iy < 0 || ix >= mask.width || iy >= mask.height) continue;
+    if (mask.alpha[iy * mask.width + ix] >= alphaThreshold) return pl.pieceId;
+  }
+  return null;
+}
+
+export function loadPieceImages(pieces: Piece[]): Promise<PieceImages> {
+  return Promise.all(
+    pieces.map(
+      (p) =>
+        new Promise<[string, HTMLImageElement]>((resolve, reject) => {
+          const img = new Image();
+          img.onload = () => resolve([p.id, img]);
+          img.onerror = () => reject(new Error(`Could not decode texture for ${p.id}.`));
+          img.src = p.png;
+        }),
+    ),
+  ).then((entries) => new Map(entries));
+}
+
+export interface RenderOptions {
+  /** Fill colour for the artboard; null leaves it transparent. */
+  background?: string | null;
+  overlay?: boolean;
+  selectedId?: string | null;
+  /** Output pixels per artboard pixel. */
+  pixelScale?: number;
+}
+
+export function renderProject(
+  ctx: CanvasRenderingContext2D,
+  project: Project,
+  images: PieceImages,
+  opts: RenderOptions = {},
+): void {
+  const { background = '#ffffff', overlay = false, selectedId = null, pixelScale = 1 } = opts;
+  ctx.save();
+  ctx.setTransform(pixelScale, 0, 0, pixelScale, 0, 0);
+  ctx.clearRect(0, 0, project.canvasWidth, project.canvasHeight);
+  if (background) {
+    ctx.fillStyle = background;
+    ctx.fillRect(0, 0, project.canvasWidth, project.canvasHeight);
+  }
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
+  const ordered = project.placements.slice().sort((a, b) => a.layer - b.layer);
+  for (const pl of ordered) {
+    const piece = getPiece(project, pl.pieceId);
+    const img = images.get(pl.pieceId);
+    if (!piece || !img) continue;
+    const { w, h } = scaledSize(project, piece);
+    ctx.save();
+    ctx.translate(pl.cx, pl.cy);
+    ctx.rotate((pl.angleDeg * Math.PI) / 180);
+    ctx.drawImage(img, -w / 2, -h / 2, w, h);
+    if (overlay) {
+      const lw = 2 / pixelScale;
+      if (pl.pieceId === selectedId) {
+        ctx.lineWidth = lw * 1.5;
+        ctx.strokeStyle = '#0066ff';
+        ctx.setLineDash([]);
+        ctx.strokeRect(-w / 2, -h / 2, w, h);
+      } else if (isLocked(project, pl.pieceId)) {
+        ctx.lineWidth = lw;
+        ctx.strokeStyle = '#666';
+        ctx.setLineDash([6 / pixelScale, 4 / pixelScale]);
+        ctx.strokeRect(-w / 2, -h / 2, w, h);
+      }
+      if (isLocked(project, pl.pieceId)) {
+        ctx.rotate((-pl.angleDeg * Math.PI) / 180);
+        ctx.setLineDash([]);
+        ctx.fillStyle = '#333';
+        ctx.font = `${14 / pixelScale}px sans-serif`;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText('🔒', 0, 0);
+      }
+    }
+    ctx.restore();
+  }
+  ctx.restore();
+}
